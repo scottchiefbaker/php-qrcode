@@ -170,14 +170,19 @@ class QRCode {
 	}
 
 	private function build_merged_rects(array $modules, float $x, float $y, float $wh): array {
+		/* Consume dark cells by zeroing them in $modules (a private copy)
+		 * instead of maintaining a separate visited bitmap: a zeroed cell
+		 * reads the same as a light one, so every extension check below
+		 * needs only one array lookup instead of two. */
 		$rects = array();
-		$visited = array();
-		foreach ($modules as $by => $row) {
-			foreach ($row as $bx => $color) {
-				if (!$color || isset($visited[$by][$bx])) continue;
+		$num_rows = count($modules);
+		for ($by = 0; $by < $num_rows; $by++) {
+			$num_cols = count($modules[$by]);
+			for ($bx = 0; $bx < $num_cols; $bx++) {
+				if (empty($modules[$by][$bx])) continue;
 
 				$x2 = $bx;
-				while (!empty($modules[$by][$x2 + 1]) && !isset($visited[$by][$x2 + 1])) {
+				while (!empty($modules[$by][$x2 + 1])) {
 					$x2++;
 				}
 
@@ -186,7 +191,7 @@ class QRCode {
 					$next = $y2 + 1;
 					$full = true;
 					for ($cx = $bx; $cx <= $x2; $cx++) {
-						if (empty($modules[$next][$cx]) || isset($visited[$next][$cx])) {
+						if (empty($modules[$next][$cx])) {
 							$full = false;
 							break;
 						}
@@ -197,7 +202,7 @@ class QRCode {
 
 				for ($cy = $by; $cy <= $y2; $cy++) {
 					for ($cx = $bx; $cx <= $x2; $cx++) {
-						$visited[$cy][$cx] = true;
+						$modules[$cy][$cx] = 0;
 					}
 				}
 
@@ -350,25 +355,22 @@ class QRCode {
 	public function render_image(): \GdImage {
 		list($code, $widths, $width, $height, $x, $y, $w, $h) = $this->encode_and_calculate_size($this->data, $this->options);
 
-		$image = imagecreatetruecolor((int)$width, (int)$height);
-		imagesavealpha($image, true);
+		/* QR symbols are strictly two colors. A palette image rasterizes
+		 * and PNG-encodes several times faster than 32-bit truecolor and
+		 * shrinks the encoded file by an order of magnitude. */
+		$image = imagecreate((int)$width, (int)$height);
 
-		$bgcolor = $this->options['bc'] ?? 'FFFFFF';
-		$bgcolor = $this->allocate_color($image, $bgcolor);
-		imagefill($image, 0, 0, $bgcolor);
-
-		$fgcolor = $this->options['fc'] ?? '000000';
-		$fgcolor = $this->allocate_color($image, $fgcolor);
-
-		$colors = array($bgcolor, $fgcolor);
+		$bgcolor = $this->allocate_color($image, $this->options['bc'] ?? 'FFFFFF');
+		imagefilledrectangle($image, 0, 0, (int)$width - 1, (int)$height - 1, $bgcolor);
+		$fgcolor = $this->allocate_color($image, $this->options['fc'] ?? '000000');
 
 		$density = $this->get_density_option();
-		list($width, $height) = $this->calculate_size($code, $widths);
-		if ($width && $height) {
-			$scale = min($w / $width, $h / $height);
+		list($mw, $mh) = $this->calculate_size($code, $widths);
+		if ($mw && $mh) {
+			$scale = min($w / $mw, $h / $mh);
 			$scale = (($scale > 1) ? floor($scale) : 1);
-			$x = floor($x + ($w - $width * $scale) / 2);
-			$y = floor($y + ($h - $height * $scale) / 2);
+			$x = floor($x + ($w - $mw * $scale) / 2);
+			$y = floor($y + ($h - $mh * $scale) / 2);
 		} else {
 			$scale = 1;
 			$x = floor($x + $w / 2);
@@ -378,16 +380,45 @@ class QRCode {
 		$x += $code['q'][3] * $widths[0] * $scale;
 		$y += $code['q'][0] * $widths[0] * $scale;
 		$wh = $widths[1] * $scale;
-		foreach ($code['b'] as $by => $row) {
-			$y1 = $y + $by * $wh;
-			foreach ($row as $bx => $color) {
-				$x1 = $x + $bx * $wh;
-				$mc = $colors[$color ? 1 : 0];
-				$rx = floor($x1 + (1 - $density) * $wh / 2);
-				$ry = floor($y1 + (1 - $density) * $wh / 2);
-				$rw = ceil($wh * $density);
-				$rh = ceil($wh * $density);
-				imagefilledrectangle($image, (int)$rx, (int)$ry, (int)($rx+$rw-1), (int)($ry+$rh-1), $mc);
+
+		/* The canvas is already the background color, so light modules
+		 * need no drawing at all. At full density each horizontal run of
+		 * dark modules collapses into one rectangle covering the same
+		 * pixels; reduced density keeps per-module insets. */
+		if ($density === 1.0) {
+			$rh = (int)ceil($wh);
+			foreach ($code['b'] as $by => $row) {
+				$ry = (int)floor($y + $by * $wh);
+				$n = count($row);
+				$bx = 0;
+				while ($bx < $n) {
+					if (empty($row[$bx])) {
+						$bx++;
+						continue;
+					}
+					$start = $bx;
+					while ($bx < $n && !empty($row[$bx])) $bx++;
+					imagefilledrectangle(
+						$image,
+						(int)floor($x + $start * $wh),
+						$ry,
+						(int)(floor($x + ($bx - 1) * $wh) + $rh - 1),
+						(int)($ry + $rh - 1),
+						$fgcolor
+					);
+				}
+			}
+		} else {
+			$rw = (int)ceil($wh * $density);
+			$rh = (int)ceil($wh * $density);
+			$inset = (1 - $density) * $wh / 2;
+			foreach ($code['b'] as $by => $row) {
+				$ry = (int)floor($y + $by * $wh + $inset);
+				foreach ($row as $bx => $color) {
+					if (!$color) continue;
+					$rx = (int)floor($x + $bx * $wh + $inset);
+					imagefilledrectangle($image, $rx, $ry, (int)($rx + $rw - 1), (int)($ry + $rh - 1), $fgcolor);
+				}
 			}
 		}
 

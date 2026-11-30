@@ -234,8 +234,8 @@ test('PNG rendering returns a GD image of the requested dimensions', function ()
 
 test('PNG rendering applies background and foreground colors', function () {
 	$image = (new QRCode('HELLO', ['sf' => 1, 'bc' => '112233', 'fc' => 'AABBCC']))->render_image();
-	assert_same(0x112233, imagecolorat($image, 0, 0), 'background color');
-	assert_same(0xAABBCC, imagecolorat($image, 4, 4), 'foreground color');
+	assert_same(0x112233, pixel_rgb($image, 0, 0), 'background color');
+	assert_same(0xAABBCC, pixel_rgb($image, 4, 4), 'foreground color');
 }, 'gd');
 
 test('PNG module grid matches SVG module coverage', function () {
@@ -246,7 +246,7 @@ test('PNG module grid matches SVG module coverage', function () {
 	$png_cells = [];
 	for ($y = 4, $size = imagesy($image) - 4; $y < $size; $y++) {
 		for ($x = 4, $width = imagesx($image) - 4; $x < $width; $x++) {
-			if (imagecolorat($image, $x, $y) >> 16 < 128) {
+			if (pixel_rgb($image, $x, $y) >> 16 < 128) {
 				$png_cells[$y - 4][$x - 4] = true;
 			}
 		}
@@ -264,12 +264,12 @@ test('PNG scales in whole pixels and centers the symbol in the request', functio
 	$image = (new QRCode('HELLO', ['w' => 120, 'h' => 80]))->render_image();
 	assert_same(120, imagesx($image));
 	assert_same(80, imagesy($image));
-	assert_same($fg, imagecolorat($image, 39, 19), 'first module sits at the computed offset');
-	assert_same($fg, imagecolorat($image, 40, 20), 'modules draw a full 2px wide');
-	assert_same($bg, imagecolorat($image, 38, 19), 'no antialiasing at module edges');
-	assert_same($bg, imagecolorat($image, 53, 19), 'separator column stays light after the finder row');
-	assert_same($bg, imagecolorat($image, 5, 5), 'centering leaves unmarked background margins');
-	assert_same($bg, imagecolorat($image, 115, 75), 'the wide aspect leaves extra margin on the right');
+	assert_same($fg, pixel_rgb($image, 39, 19), 'first module sits at the computed offset');
+	assert_same($fg, pixel_rgb($image, 40, 20), 'modules draw a full 2px wide');
+	assert_same($bg, pixel_rgb($image, 38, 19), 'no antialiasing at module edges');
+	assert_same($bg, pixel_rgb($image, 53, 19), 'separator column stays light after the finder row');
+	assert_same($bg, pixel_rgb($image, 5, 5), 'centering leaves unmarked background margins');
+	assert_same($bg, pixel_rgb($image, 115, 75), 'the wide aspect leaves extra margin on the right');
 }, 'gd');
 
 test('PNG marker density insets dark modules like the SVG renderer', function () {
@@ -280,10 +280,10 @@ test('PNG marker density insets dark modules like the SVG renderer', function ()
 	$image = (new QRCode('HELLO', ['md' => 0.5]))->render_image();
 	assert_same(116, imagesx($image));
 	assert_same(116, imagesy($image));
-	assert_same($fg, imagecolorat($image, 17, 17), 'inset dark block covers the center');
-	assert_same($fg, imagecolorat($image, 18, 18), 'inset dark block is 2px');
-	assert_same($bg, imagecolorat($image, 16, 16), 'cell origin is left empty at reduced density');
-	assert_same($bg, imagecolorat($image, 19, 19), 'cell tail is left empty at reduced density');
+	assert_same($fg, pixel_rgb($image, 17, 17), 'inset dark block covers the center');
+	assert_same($fg, pixel_rgb($image, 18, 18), 'inset dark block is 2px');
+	assert_same($bg, pixel_rgb($image, 16, 16), 'cell origin is left empty at reduced density');
+	assert_same($bg, pixel_rgb($image, 19, 19), 'cell tail is left empty at reduced density');
 }, 'gd');
 
 test('higher QR versions render at spec-fixed sizes', function () {
@@ -1060,6 +1060,18 @@ function run_endpoint(array $request): string {
 		fail_test('endpoint failed: ' . trim($error));
 	}
 	return $output;
+}
+
+/** Raw pixel comparison value: RGB integer on truecolor images, resolved
+ *  through the palette on indexed ones. render_image() returns a
+ *  palette-based GdImage. */
+function pixel_rgb(\GdImage $image, int $x, int $y): int {
+	$value = imagecolorat($image, $x, $y);
+	if (imageistruecolor($image)) {
+		return $value;
+	}
+	$parts = imagecolorsforindex($image, $value);
+	return ($parts['red'] << 16) | ($parts['green'] << 8) | $parts['blue'];
 }
 
 function image_matrix(\GdImage $image): array {
