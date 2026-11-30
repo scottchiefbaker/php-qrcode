@@ -32,6 +32,13 @@
   exercise the extension-missing `SKIP` path. A failure in the `php -n`
   job is usually a test that assumed an extension (e.g. `mb_strlen`).
 
+- Version number lives in `QRCode::VERSION` (`qrcode.php`, currently
+  `1.1.2`) in `MAJOR.MINOR.PATCH` form. Patch level parity signals the
+  release channel: **even patch = release** (e.g. `1.1.2`, tagged `v1.1.2`),
+  **odd patch = development** (e.g. `1.1.3`, unreleased work in progress).
+  Don't bump the version casually; when changing it, keep the constant and
+  any git tag/README references consistent.
+
 ## Commands
 
 Standalone test suite (no PHPUnit/Composer): `php unit_tests/tests.php`.
