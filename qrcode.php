@@ -648,18 +648,17 @@ class QRCode {
 	}
 
 	private function qr_detect_mode($data) {
-		/* strspn classifies long payloads at C speed. The trailing-byte
-		 * check mirrors the PCRE `$` anchor, which also matches just
-		 * before a single final newline. */
+		/* strspn classifies long payloads at C speed. */
 		$length = strlen($data);
 		$span = strspn($data, '0123456789');
-		if ($span === $length || ($span === $length - 1 && $data[$length - 1] === "\n")) return 0;
+		if ($span === $length) return 0;
 		$span = strspn($data, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:');
-		if ($span === $length || ($span === $length - 1 && $data[$length - 1] === "\n")) return 1;
+		if ($span === $length) return 1;
 		/* Kanji pairs are two bytes each, so an odd-length string can
-		 * only match when the final byte is that same trailing newline. */
-		if (($length % 2 === 0 || ($length > 0 && $data[$length - 1] === "\n")) &&
-			preg_match('/^([\x81-\x9F\xE0-\xEA][\x40-\xFC]|[\xEB][\x40-\xBF])*$/', $data)) return 3;
+		 * never match; `\z` anchors the end of the payload without the
+		 * slack the old `$` anchor had for a single trailing newline. */
+		if ($length % 2 === 0 &&
+			preg_match('/^([\x81-\x9F\xE0-\xEA][\x40-\xFC]|[\xEB][\x40-\xBF])*\z/', $data)) return 3;
 		return 2;
 	}
 
@@ -697,10 +696,9 @@ class QRCode {
 				$code[] = $length & 0x0001;
 		}
 		for ($i = 0; $i < $length; $i += 3) {
-			/* Accumulate the group's leading digits directly, matching
-			 * the string-to-int conversion the old substr() + bitwise-and
-			 * performed: it stops at the first non-digit, so a trailing
-			 * newline reads as zero here. */
+			/* Accumulate the group's digits directly, matching the old
+			 * substr() + bitwise-and conversion. Mode detection delivers
+			 * all-digit data only; the non-digit break is defensive. */
 			$glen = min(3, $length - $i);
 			$group = 0;
 			for ($k = 0; $k < $glen; $k++) {
@@ -757,8 +755,9 @@ class QRCode {
 		}
 		for ($i = 0; $i < $length; $i += 2) {
 			if ($i + 1 < $length) {
-				/* A byte outside the alphabet (the trailing-newline case)
-				 * reads as value zero, matching strpos()' false. */
+				/* A byte outside the alphabet would read as value zero,
+				 * matching strpos()' false; detection guarantees it never
+				 * occurs. */
 				$ch = ($values[ord($data[$i])] ?? 0) * 45 + ($values[ord($data[$i + 1])] ?? 0);
 				$code[] = $ch & 0x400;
 				$code[] = $ch & 0x200;
@@ -845,9 +844,9 @@ class QRCode {
 				$code[] = $length & 0x0002;
 		}
 		for ($i = 0; $i < $length; $i += 2) {
-			/* An odd trailing byte (the newline case) reads as zero,
-			 * matching ord() on the empty substring the old code
-			 * produced here. */
+			/* An odd trailing byte would read as zero, matching ord() on
+			 * the empty substring the old code produced here; detection
+			 * guarantees an even-length payload. */
 			$c1 = ord($data[$i]);
 			$c2 = ($i + 1 < $length) ? ord($data[$i + 1]) : 0;
 			if ($c1 >= 0x81 && $c1 <= 0x9F && $c2 >= 0x40 && $c2 <= 0xFC) {

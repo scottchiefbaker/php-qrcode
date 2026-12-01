@@ -206,9 +206,13 @@ test('mode detection emits the right mode indicator in the codewords', function 
 	$cases = [
 		['',                             '0001', 'empty data uses numeric mode'],
 		['1234567890',                   '0001', 'digits use numeric mode'],
+		["123\n",                        '0100', 'trailing newline falls back to binary mode like qrencode'],
 		['HELLO WORLD',                  '0010', 'uppercase text uses alphanumeric mode'],
+		["HELLO\n",                      '0100', 'alphanumeric data with trailing newline falls back to binary mode'],
 		["\xE0\x40",                     '1000', 'Shift-JIS pair uses Kanji mode'],
 		["\x81\x40A",                    '0100', 'Kanji plus invalid byte falls back to binary mode'],
+		["\x81\x40\n",                   '0100', 'Kanji pair with trailing newline falls back to binary mode'],
+		["\n",                           '0100', 'lone newline falls back to binary mode'],
 		["\x00",                         '0100', 'NUL byte uses binary mode'],
 		["\xE6\xBC\xE6\xBC",             '1000', 'UTF-8 bytes can sneak into Kanji mode (documented limitation)'],
 		["\xE6\xBC\xA2",                 '0100', 'odd-length UTF-8 falls back to binary mode'],
