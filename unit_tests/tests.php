@@ -460,6 +460,33 @@ test('mask penalty rules score runs, blocks, patterns and density per spec', fun
 	assert_same(100, $score('qr_penalty_4', $all_light), 'rule 4: 0% ratio mirrors the fully dark one');
 });
 
+test('mask pattern strings agree with the reference mask conditions', function () {
+	// qr_mask_pattern() packs each mask's periodic condition into byte
+	// strings for the scoring pass; qr_mask() is the per-module reference
+	// the encoder also exposes to these tests. The two must agree in
+	// every orientation the scorer uses.
+	$qrcode = new QRCode('');
+	$mask_fn = (new \ReflectionMethod(QRCode::class, 'qr_mask'))->getClosure($qrcode);
+	$pattern_fn = (new \ReflectionMethod(QRCode::class, 'qr_mask_pattern'))->getClosure($qrcode);
+	$lengths = [21, 45, 44, 61]; // sizes for versions 1, 7, and off-period edges
+	foreach ([0, 1, 2, 3, 4, 5, 6, 7] as $mask) {
+		foreach ([0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 43, 44] as $fixed) {
+			foreach ($lengths as $length) {
+				$rowpat = $pattern_fn($mask, $fixed, $length, false);
+				$colpat = $pattern_fn($mask, $fixed, $length, true);
+				assert_same($length, strlen($rowpat), "mask $mask row pattern length");
+				assert_same($length, strlen($colpat), "mask $mask column pattern length");
+				for ($v = 0; $v < $length; $v++) {
+					assert_same($mask_fn($mask, $fixed, $v) ? "\x01" : "\x00", $rowpat[$v],
+						"mask $mask row $fixed column $v");
+					assert_same($mask_fn($mask, $v, $fixed) ? "\x01" : "\x00", $colpat[$v],
+						"mask $mask column $fixed row $v");
+				}
+			}
+		}
+	}
+});
+
 test('alphanumeric and binary payloads span every length-field group', function () {
 	$cases = [
 		[str_repeat('A', 336),  65],  // alphanumeric version 10: length group 1

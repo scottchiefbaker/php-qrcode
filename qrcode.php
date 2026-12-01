@@ -621,7 +621,8 @@ class QRCode {
 		}
 
 		for ($i = 0; $i < 4; $i++) $code[] = 0;
-		while (count($code) % 8) $code[] = 0;
+		$pad = (8 - count($code) % 8) % 8;
+		for ($i = 0; $i < $pad; $i++) $code[] = 0;
 
 		/* Convert from bit level to byte level. */
 		$data = array();
@@ -647,12 +648,18 @@ class QRCode {
 	}
 
 	private function qr_detect_mode($data) {
-		$numeric = '/^[0-9]*$/';
-		$alphanumeric = '/^[0-9A-Z .\/:$%*+-]*$/';
-		$kanji = '/^([\x81-\x9F\xE0-\xEA][\x40-\xFC]|[\xEB][\x40-\xBF])*$/';
-		if (preg_match($numeric, $data)) return 0;
-		if (preg_match($alphanumeric, $data)) return 1;
-		if (preg_match($kanji, $data)) return 3;
+		/* strspn classifies long payloads at C speed. The trailing-byte
+		 * check mirrors the PCRE `$` anchor, which also matches just
+		 * before a single final newline. */
+		$length = strlen($data);
+		$span = strspn($data, '0123456789');
+		if ($span === $length || ($span === $length - 1 && $data[$length - 1] === "\n")) return 0;
+		$span = strspn($data, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:');
+		if ($span === $length || ($span === $length - 1 && $data[$length - 1] === "\n")) return 1;
+		/* Kanji pairs are two bytes each, so an odd-length string can
+		 * only match when the final byte is that same trailing newline. */
+		if (($length % 2 === 0 || ($length > 0 && $data[$length - 1] === "\n")) &&
+			preg_match('/^([\x81-\x9F\xE0-\xEA][\x40-\xFC]|[\xEB][\x40-\xBF])*$/', $data)) return 3;
 		return 2;
 	}
 
@@ -690,8 +697,18 @@ class QRCode {
 				$code[] = $length & 0x0001;
 		}
 		for ($i = 0; $i < $length; $i += 3) {
-			$group = substr($data, $i, 3);
-			switch (strlen($group)) {
+			/* Accumulate the group's leading digits directly, matching
+			 * the string-to-int conversion the old substr() + bitwise-and
+			 * performed: it stops at the first non-digit, so a trailing
+			 * newline reads as zero here. */
+			$glen = min(3, $length - $i);
+			$group = 0;
+			for ($k = 0; $k < $glen; $k++) {
+				$ch = $data[$i + $k];
+				if ($ch < '0' || $ch > '9') break;
+				$group = $group * 10 + (ord($ch) - 48);
+			}
+			switch ($glen) {
 				case 3:
 					$code[] = $group & 0x200;
 					$code[] = $group & 0x100;
@@ -712,6 +729,12 @@ class QRCode {
 
 	private function qr_encode_alphanumeric($data, $version_group) {
 		$alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+		/* ord()-keyed lookup table: the old code paid a substr() and a
+		 * strpos() scan for every character of the payload. */
+		$values = array();
+		for ($k = 0, $n = strlen($alphabet); $k < $n; $k++) {
+			$values[ord($alphabet[$k])] = $k;
+		}
 		$code = array(0, 0, 1, 0);
 		$length = strlen($data);
 		switch ($version_group) {
@@ -733,11 +756,10 @@ class QRCode {
 				$code[] = $length & 0x0001;
 		}
 		for ($i = 0; $i < $length; $i += 2) {
-			$group = substr($data, $i, 2);
-			if (strlen($group) > 1) {
-				$c1 = strpos($alphabet, substr($group, 0, 1));
-				$c2 = strpos($alphabet, substr($group, 1, 1));
-				$ch = $c1 * 45 + $c2;
+			if ($i + 1 < $length) {
+				/* A byte outside the alphabet (the trailing-newline case)
+				 * reads as value zero, matching strpos()' false. */
+				$ch = ($values[ord($data[$i])] ?? 0) * 45 + ($values[ord($data[$i + 1])] ?? 0);
 				$code[] = $ch & 0x400;
 				$code[] = $ch & 0x200;
 				$code[] = $ch & 0x100;
@@ -750,7 +772,7 @@ class QRCode {
 				$code[] = $ch & 0x002;
 				$code[] = $ch & 0x001;
 			} else {
-				$ch = strpos($alphabet, $group);
+				$ch = $values[ord($data[$i])] ?? 0;
 				$code[] = $ch & 0x020;
 				$code[] = $ch & 0x010;
 				$code[] = $ch & 0x008;
@@ -787,7 +809,9 @@ class QRCode {
 				$code[] = $length & 0x0001;
 		}
 		for ($i = 0; $i < $length; $i++) {
-			$ch = ord(substr($data, $i, 1));
+			/* String offset access avoids allocating a one-character
+			 * substring for every byte of the payload. */
+			$ch = ord($data[$i]);
 			$code[] = $ch & 0x80;
 			$code[] = $ch & 0x40;
 			$code[] = $ch & 0x20;
@@ -821,9 +845,11 @@ class QRCode {
 				$code[] = $length & 0x0002;
 		}
 		for ($i = 0; $i < $length; $i += 2) {
-			$group = substr($data, $i, 2);
-			$c1 = ord(substr($group, 0, 1));
-			$c2 = ord(substr($group, 1, 1));
+			/* An odd trailing byte (the newline case) reads as zero,
+			 * matching ord() on the empty substring the old code
+			 * produced here. */
+			$c1 = ord($data[$i]);
+			$c2 = ($i + 1 < $length) ? ord($data[$i + 1]) : 0;
 			if ($c1 >= 0x81 && $c1 <= 0x9F && $c2 >= 0x40 && $c2 <= 0xFC) {
 				$ch = ($c1 - 0x81) * 0xC0 + ($c2 - 0x40);
 			} else if (
@@ -904,16 +930,23 @@ class QRCode {
 		$num_data = count($data);
 		$num_error = $ec_params[1];
 		$generator = $this->qr_ec_polynomials[$num_error];
+		/* Local handles for the log/exp tables: every inner-loop
+		 * iteration would otherwise pay a property lookup to reach
+		 * them, and two table logs sum to at most 508, so a single
+		 * conditional subtract replaces the modulo. */
+		$log = $this->qr_log;
+		$exp = $this->qr_exp;
 		$message = $data;
 		for ($i = 0; $i < $num_error; $i++) {
 			$message[] = 0;
 		}
 		for ($i = 0; $i < $num_data; $i++) {
 			if ($message[$i]) {
-				$leadterm = $this->qr_log[$message[$i]];
+				$leadterm = $log[$message[$i]];
 				for ($j = 0; $j <= $num_error; $j++) {
-					$term = ($generator[$j] + $leadterm) % 255;
-					$message[$i + $j] ^= $this->qr_exp[$term];
+					$term = $generator[$j] + $leadterm;
+					if ($term >= 255) $term -= 255;
+					$message[$i + $j] ^= $exp[$term];
 				}
 			}
 		}
@@ -938,13 +971,11 @@ class QRCode {
 
 	private function qr_create_matrix($version, $data) {
 		$size = $version * 4 + 17;
+		/* array_fill builds each zero row in one native call instead of
+		 * pushing the cells one by one. */
 		$matrix = array();
 		for ($i = 0; $i < $size; $i++) {
-			$row = array();
-			for ($j = 0; $j < $size; $j++) {
-				$row[] = 0;
-			}
-			$matrix[] = $row;
+			$matrix[] = array_fill(0, $size, 0);
 		}
 
 		/* Finder patterns. */
@@ -1015,7 +1046,11 @@ class QRCode {
 				$offset++;
 			}
 			if (!$matrix[$row][$col - 1]) {
-				$matrix[$row][$col - 1] = $data[$offset] ? 5 : 4;
+				/* The bit stream can end between the two cells of a
+				 * pair; the leftover cell then reads as a light data
+				 * module. (The historical code read one bit past the
+				 * stream here, which raised a PHP notice.) */
+				$matrix[$row][$col - 1] = ($offset < $length && $data[$offset]) ? 5 : 4;
 				$offset++;
 			}
 			$row += $dir;
@@ -1030,34 +1065,57 @@ class QRCode {
 	}
 
 	private function qr_apply_best_mask($matrix, $size) {
+		/* Scoring a mask no longer materialises eight masked copies of
+		 * the matrix and re-scans each one cell by cell: convert the
+		 * symbol once into per-line bit strings (rows and columns), then
+		 * derive each mask's dark map with byte-wise string operations and
+		 * let the penalty rules scan native strings. Only the winning
+		 * mask is ever written back into the matrix. */
+		list($rdata, $rkeep, $rdark) = $this->qr_line_bit_strings($matrix);
+		$columns = array();
+		for ($c = 0; $c < $size; $c++) {
+			$columns[$c] = array_column($matrix, $c);
+		}
+		list($cdata, $ckeep, $cdark) = $this->qr_line_bit_strings($columns);
+
 		$best_mask = 0;
-		$best_matrix = $this->qr_apply_mask($matrix, $size, $best_mask);
-		$best_penalty = $this->qr_penalty($best_matrix, $size);
-		for ($test_mask = 1; $test_mask < 8; $test_mask++) {
-			$test_matrix = $this->qr_apply_mask($matrix, $size, $test_mask);
-			$test_penalty = $this->qr_penalty($test_matrix, $size);
-			if ($test_penalty < $best_penalty) {
+		$best_penalty = null;
+		for ($test_mask = 0; $test_mask < 8; $test_mask++) {
+			$rows = $this->qr_masked_dark_bits($rdata, $rkeep, $rdark, $test_mask, $size, false);
+			$cols = $this->qr_masked_dark_bits($cdata, $ckeep, $cdark, $test_mask, $size, true);
+			$penalty  = $this->qr_runs_penalty($rows) + $this->qr_runs_penalty($cols);
+			$penalty += $this->qr_blocks_penalty($rows, $size);
+			$penalty += $this->qr_windows_penalty($rows) + $this->qr_windows_penalty($cols);
+			$penalty += $this->qr_density_penalty($rows, $size);
+			if ($best_penalty === null || $penalty < $best_penalty) {
 				$best_mask = $test_mask;
-				$best_matrix = $test_matrix;
-				$best_penalty = $test_penalty;
+				$best_penalty = $penalty;
 			}
 		}
-		return array($best_mask, $best_matrix);
+		return array($best_mask, $this->qr_apply_mask($matrix, $size, $best_mask));
 	}
 
 	private function qr_apply_mask($matrix, $size, $mask) {
 		for ($i = 0; $i < $size; $i++) {
+			/* The mask condition along one row is a single periodic
+			 * pattern, so each row costs one pattern string instead of a
+			 * qr_mask() call per cell. */
+			$pattern = $this->qr_mask_pattern($mask, $i, $size);
+			$row = &$matrix[$i];
 			for ($j = 0; $j < $size; $j++) {
-				if ($matrix[$i][$j] >= 4) {
-					if ($this->qr_mask($mask, $i, $j)) {
-						$matrix[$i][$j] ^= 1;
-					}
+				if ($row[$j] >= 4 && $pattern[$j] === "\x01") {
+					$row[$j] ^= 1;
 				}
 			}
+			unset($row);
 		}
 		return $matrix;
 	}
 
+	/* Reference implementation of the eight mask conditions from the QR
+	 * specification. qr_mask_pattern() must produce the same bits in
+	 * bulk; the unit tests compare the two directly, and the codeword
+	 * oracle covers the end-to-end result. */
 	private function qr_mask($mask, $r, $c) {
 		switch ($mask) {
 			case 0: return !( ($r + $c) % 2 );
@@ -1071,102 +1129,226 @@ class QRCode {
 		}
 	}
 
-	private function qr_penalty(&$matrix, $size) {
-		$score  = $this->qr_penalty_1($matrix, $size);
-		$score += $this->qr_penalty_2($matrix, $size);
-		$score += $this->qr_penalty_3($matrix, $size);
-		$score += $this->qr_penalty_4($matrix, $size);
-		return $score;
+	/* - - - MASK SCORING ON BIT STRINGS - - - */
+
+	/* Per-line bit strings for one axis of the symbol. $lines holds raw
+	 * value lines (rows or columns) whose cells are the matrix digits
+	 * 0..5. Each line becomes three byte strings, one byte per module:
+	 *   data: the unmasked data bit (values 4 and 5, zero elsewhere),
+	 *   keep: a mask that passes data cells unchanged and swallows the
+	 *         mask pattern everywhere else,
+	 *   dark: the fixed dark patterns (value 3 only).
+	 * One implode plus one strtr each builds them at C speed. */
+	private function qr_line_bit_strings($lines) {
+		$data = array();
+		$keep = array();
+		$dark = array();
+		foreach ($lines as $key => $line) {
+			$digits = implode($line);
+			$data[$key] = strtr($digits, '012345', "\x00\x00\x00\x00\x00\x01");
+			$keep[$key] = strtr($digits, '012345', "\xFE\xFE\xFE\xFE\xFF\xFF");
+			$dark[$key] = strtr($digits, '012345', "\x00\x00\x00\x01\x00\x00");
+		}
+		return array($data, $keep, $dark);
 	}
 
-	private function qr_penalty_1(&$matrix, $size) {
-		$score = 0;
-		for ($i = 0; $i < $size; $i++) {
-			$rowvalue = 0;
-			$rowcount = 0;
-			$colvalue = 0;
-			$colcount = 0;
-			for ($j = 0; $j < $size; $j++) {
-				$rv = ($matrix[$i][$j] == 5 || $matrix[$i][$j] == 3) ? 1 : 0;
-				$cv = ($matrix[$j][$i] == 5 || $matrix[$j][$i] == 3) ? 1 : 0;
-				if ($rv == $rowvalue) {
-					$rowcount++;
+	/* Dark bit strings of the symbol under one mask, for every line of
+	 * one axis: data cells show their masked bit, fixed patterns keep
+	 * their template colour, and reserved cells read as light. This is
+	 * the same dark classification the penalty rules apply to a masked
+	 * matrix, evaluated for a whole line by four byte-wise operations. */
+	private function qr_masked_dark_bits($data, $keep, $dark, $mask, $size, $column) {
+		$bits = array();
+		foreach ($data as $fixed => $line) {
+			$mpat = $this->qr_mask_pattern($mask, $fixed, $size, $column);
+			$bits[$fixed] = ((($line ^ $mpat) & $keep[$fixed]) | $dark[$fixed]);
+		}
+		return $bits;
+	}
+
+	/* Bit pattern of mask $mask along one line of the symbol, packed as
+	 * a byte string of \x00/\x01, one byte per module. $fixed is the
+	 * line's fixed coordinate (row number for a row line, column number
+	 * when $column is true). Every mask condition is periodic along the
+	 * varying axis with a period of at most six, so a line is one
+	 * str_repeat plus a substr and the condition is never evaluated per
+	 * cell. Must stay in sync with qr_mask(), the reference
+	 * implementation; the unit tests compare the two exhaustively. */
+	private function qr_mask_pattern($mask, $fixed, $length, $column = false) {
+		switch ($mask) {
+			case 0: /* (r + c) even */
+				$unit = (($fixed & 1) === 0) ? "\x01\x00" : "\x00\x01";
+				break;
+			case 1: /* r even */
+				if ($column) {
+					$unit = "\x01\x00";
 				} else {
-					if ($rowcount >= 5) $score += $rowcount - 2;
-					$rowvalue = $rv;
-					$rowcount = 1;
+					return str_repeat((($fixed & 1) === 0) ? "\x01" : "\x00", $length);
 				}
-				if ($cv == $colvalue) {
-					$colcount++;
+				break;
+			case 2: /* c divisible by 3 */
+				if ($column) {
+					return str_repeat((($fixed % 3) === 0) ? "\x01" : "\x00", $length);
+				}
+				$unit = "\x01\x00\x00";
+				break;
+			case 3: /* (r + c) divisible by 3 */
+				$unit = substr("\x01\x00\x00\x00\x01\x00\x00\x00\x01", ((3 - $fixed % 3) % 3) * 3, 3);
+				break;
+			case 4: /* (floor(r / 2) + floor(c / 3)) even */
+				if ($column) {
+					$unit = (intdiv($fixed, 3) & 1) ? "\x00\x00\x01\x01" : "\x01\x01\x00\x00";
 				} else {
-					if ($colcount >= 5) $score += $colcount - 2;
-					$colvalue = $cv;
-					$colcount = 1;
+					$unit = (intdiv($fixed, 2) & 1) ? "\x00\x00\x00\x01\x01\x01" : "\x01\x01\x01\x00\x00\x00";
 				}
-			}
-			if ($rowcount >= 5) $score += $rowcount - 2;
-			if ($colcount >= 5) $score += $colcount - 2;
+				break;
+			case 5: /* r*c even and r*c divisible by 3 */
+				switch ($fixed % 6) {
+					case 0: return str_repeat("\x01", $length);
+					case 1: case 5: $unit = "\x01\x00\x00\x00\x00\x00"; break;
+					case 2: case 4: $unit = "\x01\x00\x00"; break;
+					default: $unit = "\x01\x00"; break; /* 3 */
+				}
+				break;
+			case 6: /* ((r*c % 2) + (r*c % 3)) even */
+				switch ($fixed % 6) {
+					case 0: return str_repeat("\x01", $length);
+					case 1: $unit = "\x01\x01\x01\x00\x00\x00"; break;
+					case 2: $unit = "\x01\x01\x00"; break;
+					case 3: $unit = "\x01\x00"; break;
+					case 4: $unit = "\x01\x00\x01"; break;
+					default: $unit = "\x01\x00\x00\x00\x01\x01"; break; /* 5 */
+				}
+				break;
+			default: /* 7: ((r + c) % 2 + (r*c % 3)) even */
+				switch ($fixed % 6) {
+					case 0: $unit = "\x01\x00"; break;
+					case 1: $unit = "\x00\x00\x00\x01\x01\x01"; break;
+					case 2: $unit = "\x01\x00\x00\x00\x01\x01"; break;
+					case 3: $unit = "\x00\x01"; break;
+					case 4: $unit = "\x01\x01\x01\x00\x00\x00"; break;
+					default: $unit = "\x00\x01\x01\x01\x00\x00"; break; /* 5 */
+				}
+				break;
 		}
-		return $score;
+		return substr(str_repeat($unit, (int)ceil($length / strlen($unit))), 0, $length);
 	}
 
-	private function qr_penalty_2(&$matrix, $size) {
+	/* Dark bit strings for raw value lines: values 3 and 5 read dark,
+	 * everything else light. This is the classification every penalty
+	 * rule applies, so the qr_penalty_* entry points below accept any
+	 * matrix of 0..5 values. */
+	private function qr_matrix_dark_bits($lines) {
+		$bits = array();
+		foreach ($lines as $key => $line) {
+			$bits[$key] = strtr(implode($line), '012345', "\x00\x00\x00\x01\x00\x01");
+		}
+		return $bits;
+	}
+
+	/* Penalty rule 1: a run of five or more equal bits in a line scores
+	 * its length minus two. The gap string d (zero where adjacent bits
+	 * agree) makes this native: a uniform 5-window at position i is four
+	 * zero gaps d[i..i+3], so their OR-fold D counts the windows inside
+	 * runs, and a run start is a zero window byte with a nonzero gap
+	 * byte just before it. Both colours come out of the same pass:
+	 *   score per line = (windows) + 2 * (run starts). */
+	private function qr_runs_penalty($lines) {
 		$score = 0;
-		for ($i = 1; $i < $size; $i++) {
-			for ($j = 1; $j < $size; $j++) {
-				$v1 = $matrix[$i - 1][$j - 1];
-				$v2 = $matrix[$i - 1][$j    ];
-				$v3 = $matrix[$i    ][$j - 1];
-				$v4 = $matrix[$i    ][$j    ];
-				$v1 = ($v1 == 5 || $v1 == 3) ? 1 : 0;
-				$v2 = ($v2 == 5 || $v2 == 3) ? 1 : 0;
-				$v3 = ($v3 == 5 || $v3 == 3) ? 1 : 0;
-				$v4 = ($v4 == 5 || $v4 == 3) ? 1 : 0;
-				if ($v1 == $v2 && $v2 == $v3 && $v3 == $v4) $score += 3;
-			}
+		foreach ($lines as $bits) {
+			$m = strlen($bits) - 4;
+			if ($m < 1) continue;
+			$gaps = $bits ^ (substr($bits, 1) . "\x00");
+			$d = (substr($gaps, 0, $m) | substr($gaps, 1, $m)) | (substr($gaps, 2, $m) | substr($gaps, 3, $m));
+			$windows = substr_count($d, "\x00");
+			if ($windows === 0) continue;
+			$starts = substr_count((~$d) & ("\x01" . substr($gaps, 0, $m - 1)), "\x01");
+			$score += $windows + 2 * $starts;
 		}
 		return $score;
 	}
 
-	private function qr_penalty_3(&$matrix, $size) {
+	/* Penalty rule 2: a 2x2 block of equal bits scores 3. Between two
+	 * adjacent lines a block is uniform exactly where three agreement
+	 * indicators vanish together: each line keeps the same bit across
+	 * the block's two columns, and the lines agree at the right column.
+	 * Byte-wise string operations evaluate a whole line pair in a
+	 * handful of C calls. */
+	private function qr_blocks_penalty($lines, $size) {
 		$score = 0;
-		for ($i = 0; $i < $size; $i++) {
-			$rowvalue = 0;
-			$colvalue = 0;
-			for ($j = 0; $j < 11; $j++) {
-				$rv = ($matrix[$i][$j] == 5 || $matrix[$i][$j] == 3) ? 1 : 0;
-				$cv = ($matrix[$j][$i] == 5 || $matrix[$j][$i] == 3) ? 1 : 0;
-				$rowvalue = (($rowvalue << 1) & 0x7FF) | $rv;
-				$colvalue = (($colvalue << 1) & 0x7FF) | $cv;
+		$prev = null;
+		$width = $size - 1;
+		foreach ($lines as $bits) {
+			if ($prev !== null) {
+				$ta = $prev ^ (substr($prev, 1) . "\xFF");
+				$tb = $bits ^ (substr($bits, 1) . "\xFF");
+				$td = $prev ^ $bits;
+				$uniform = (substr($ta, 0, $width) | substr($tb, 0, $width)) | substr($td, 1, $width);
+				$score += 3 * substr_count($uniform, "\x00");
 			}
-			if ($rowvalue == 0x5D0 || $rowvalue == 0x5D) $score += 40;
-			if ($colvalue == 0x5D0 || $colvalue == 0x5D) $score += 40;
-			for ($j = 11; $j < $size; $j++) {
-				$rv = ($matrix[$i][$j] == 5 || $matrix[$i][$j] == 3) ? 1 : 0;
-				$cv = ($matrix[$j][$i] == 5 || $matrix[$j][$i] == 3) ? 1 : 0;
-				$rowvalue = (($rowvalue << 1) & 0x7FF) | $rv;
-				$colvalue = (($colvalue << 1) & 0x7FF) | $cv;
-				if ($rowvalue == 0x5D0 || $rowvalue == 0x5D) $score += 40;
-				if ($colvalue == 0x5D0 || $colvalue == 0x5D) $score += 40;
-			}
+			$prev = $bits;
 		}
 		return $score;
 	}
 
-	private function qr_penalty_4(&$matrix, $size) {
+	/* Penalty rule 3: each occurrence of the 1:1:3:1:1 ratio pattern
+	 * (0x5D0 or 0x5D in an 11-bit window) scores 40. Neither pattern can
+	 * overlap itself, so substr_count's non-overlapping total equals
+	 * the sliding-window count. */
+	private function qr_windows_penalty($lines) {
+		static $needles = array(
+			"\x01\x00\x01\x01\x01\x00\x01\x00\x00\x00\x00", /* 0x5D0 */
+			"\x00\x00\x00\x00\x01\x00\x01\x01\x01\x00\x01", /* 0x05D */
+		);
+		$score = 0;
+		foreach ($lines as $bits) {
+			$score += 40 * (substr_count($bits, $needles[0]) + substr_count($bits, $needles[1]));
+		}
+		return $score;
+	}
+
+	/* Penalty rule 4: the dark ratio scores in steps of ten per percent
+	 * away from an even fifty-fifty split. */
+	private function qr_density_penalty($lines, $size) {
 		$dark = 0;
-		for ($i = 0; $i < $size; $i++) {
-			for ($j = 0; $j < $size; $j++) {
-				if ($matrix[$i][$j] == 5 || $matrix[$i][$j] == 3) {
-					$dark++;
-				}
-			}
+		foreach ($lines as $bits) {
+			$dark += substr_count($bits, "\x01");
 		}
 		$dark *= 20;
 		$dark /= $size * $size;
 		$a = abs(floor($dark) - 10);
 		$b = abs(ceil($dark) - 10);
 		return min($a, $b) * 10;
+	}
+
+	/* The four penalty rules also accept raw value matrices (dark values
+	 * 3 and 5); the unit tests exercise them rule by rule against the
+	 * specification. Each one classifies its input into dark bit strings
+	 * and delegates to the shared scorer. */
+	private function qr_penalty_1(&$matrix, $size) {
+		$columns = array();
+		for ($c = 0; $c < $size; $c++) {
+			$columns[$c] = array_column($matrix, $c);
+		}
+		return $this->qr_runs_penalty($this->qr_matrix_dark_bits($matrix))
+			+ $this->qr_runs_penalty($this->qr_matrix_dark_bits($columns));
+	}
+
+	private function qr_penalty_2(&$matrix, $size) {
+		return $this->qr_blocks_penalty($this->qr_matrix_dark_bits($matrix), $size);
+	}
+
+	private function qr_penalty_3(&$matrix, $size) {
+		$columns = array();
+		for ($c = 0; $c < $size; $c++) {
+			$columns[$c] = array_column($matrix, $c);
+		}
+		return $this->qr_windows_penalty($this->qr_matrix_dark_bits($matrix))
+			+ $this->qr_windows_penalty($this->qr_matrix_dark_bits($columns));
+	}
+
+	private function qr_penalty_4(&$matrix, $size) {
+		return $this->qr_density_penalty($this->qr_matrix_dark_bits($matrix), $size);
 	}
 
 	private function qr_finalize_matrix($matrix, $size, $ecl, $mask, $version) {
@@ -1216,9 +1398,13 @@ class QRCode {
 
 		/* Patterns & Data */
 		for ($i = 0; $i < $size; $i++) {
+			/* Bind each row once instead of paying a double index for
+			 * every read and write of the sweep. */
+			$row = &$matrix[$i];
 			for ($j = 0; $j < $size; $j++) {
-				$matrix[$i][$j] &= 1;
+				$row[$j] &= 1;
 			}
+			unset($row);
 		}
 		return $matrix;
 	}
